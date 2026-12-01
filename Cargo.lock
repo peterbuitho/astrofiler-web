@@ -140,8 +140,8 @@ dependencies = [
 
 [[package]]
 name = "astrofiler"
-version = "0.8.8"
-source = "git+https://github.com/peterbuitho/astrofiler-rs?tag=v0.8.8#8260106f8e55950a1c5773bf3212ef8d7ba62ba7"
+version = "0.8.9"
+source = "git+https://github.com/peterbuitho/astrofiler-rs?tag=v0.8.9#41508cf0998af60c491af9af52d6ab537bf73fae"
 dependencies = [
  "anyhow",
  "base64",
