@@ -1,6 +1,7 @@
 //! The pages and what their buttons do.
 
 use crate::filter::{self, Filter};
+use crate::pictures::{self, Picture};
 use crate::ui::{folder_input, jobs_panel, opt, page};
 use crate::{blocking, App, AppError};
 use astrofiler::batch::{self, EditOptions, EditReport, ExportLayout};
@@ -82,6 +83,7 @@ pub fn routes() -> Router<App> {
         .route("/images", get(images))
         .route("/images/rows", get(image_rows))
         .route("/images/file", get(image_file))
+        .route("/images/picture", get(image_picture))
         .route("/images/edit", post(images_edit))
         .route("/images/export", post(images_export))
         .route("/images/remove", post(images_remove))
@@ -148,6 +150,7 @@ async fn images(State(app): State<App>) -> Markup {
                     option value="light" { "Lights" }
                     option value="calibration" { "Calibration" }
                     option value="stacked" { "Stacked" }
+                    option value="pictures" { "Pictures (JPG/PNG)" }
                 }
                 input type="text" id="sql" name="sql" size="60" class="sql"
                     placeholder="Advanced: SQL condition, e.g. fitsFileObject LIKE 'M%' AND CAST(fitsFileExpTime AS REAL) >= 120"
@@ -286,6 +289,9 @@ enum Rows {
 }
 
 async fn image_rows(State(app): State<App>, Query(query): Query<RowsQuery>) -> Page {
+    if query.kind == "pictures" {
+        return picture_rows(app, query).await;
+    }
     let a = app.clone();
     let result = blocking(move || {
         let files = db::all_files(&a.conn()?, false)?;
@@ -592,6 +598,128 @@ struct FileQuery {
     id: String,
 }
 
+/// The Pictures view: the bitmaps in the repository folder, with a preview.
+async fn picture_rows(app: App, query: RowsQuery) -> Page {
+    let repo = app.cfg_saved().repo;
+    let (pics, shown, page) = blocking(move || {
+        let mut pics = pictures::search(pictures::list(&repo), &query.q);
+        pictures::sort(&mut pics, &query.sort, !query.desc.is_empty());
+        let shown = pics.len();
+        let pages = shown.div_ceil(PAGE_ROWS).max(1);
+        let page = query.page.min(pages - 1);
+        let pics: Vec<Picture> = pics
+            .into_iter()
+            .skip(page * PAGE_ROWS)
+            .take(PAGE_ROWS)
+            .collect();
+        Ok((pics, shown, page))
+    })
+    .await?;
+    let pages = shown.div_ceil(PAGE_ROWS).max(1);
+    let head = |label: &str, key: &str, class: &str| {
+        html! { th class={"sort " (class)} onclick={"setSort('" (key) "')"} { (label) } }
+    };
+    Ok(html! {
+        div class="toolbar" {
+            span { (shown) " pictures in the repository folder" }
+            @if pages > 1 {
+                button type="button" disabled[page == 0] onclick={"reload(" (page.saturating_sub(1)) ")"} { "‹ Previous" }
+                span { "page " (page + 1) " of " (pages) }
+                button type="button" disabled[page + 1 >= pages] onclick={"reload(" (page + 1) ")"} { "Next ›" }
+            }
+        }
+        div class="pictures" {
+            div class="scroll" {
+                table {
+                    thead { tr {
+                        (head("Object", "object", "")) (head("Name", "name", ""))
+                        (head("Date", "date", "")) th class="c3" { "Size" }
+                        th class="c2" { "Folder" } th {}
+                    } }
+                    tbody {
+                        @for p in &pics {
+                            @let src = format!("/images/picture?path={}", url_encode(&p.path.to_string_lossy()));
+                            tr class="pick" data-src=(src) data-name=(p.file_name())
+                                data-path=(app.desktop_path(&p.path.to_string_lossy()))
+                                onclick="showPicture(this)" title="Show the preview" {
+                                td { (p.object) }
+                                td class="file" { (p.file_name()) }
+                                td { (p.date()) }
+                                td class="c3" { (pictures::size_text(p.size)) }
+                                td class="c2 file" title=(p.folder()) { (p.folder()) }
+                                td { a href={ (src) "&download=1" } onclick="event.stopPropagation()"
+                                    title="Download, then open with the default app" { "Open" } }
+                            }
+                        }
+                    }
+                }
+            }
+            aside id="preview" class="preview" {
+                p class="muted" { "Click a picture to see it here." }
+            }
+        }
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct PictureQuery {
+    path: String,
+    download: Option<String>,
+}
+
+/// One picture of the repository folder, to show in the page or download.
+async fn image_picture(
+    State(app): State<App>,
+    Query(q): Query<PictureQuery>,
+) -> Result<Response, AppError> {
+    let repo = app.cfg_saved().repo;
+    let path = blocking(move || Ok(pictures::resolve(&repo, &q.path))).await?;
+    let Some(path) = path else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            "No such picture in the repository folder",
+        )
+            .into_response());
+    };
+    let Ok(f) = tokio::fs::File::open(&path).await else {
+        return Ok((StatusCode::NOT_FOUND, "The file is missing on disk").into_response());
+    };
+    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let kind = pictures::content_type(&path).unwrap_or("application/octet-stream");
+    let name: String = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let disposition = if q.download.is_some() {
+        "attachment"
+    } else {
+        "inline"
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind.to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("{disposition}; filename=\"{name}\""),
+            ),
+            (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+        ],
+        Body::from_stream(tokio_util::io::ReaderStream::new(f)),
+    )
+        .into_response())
+}
+
 /// The Images form: the ticked rows, or everything the search matches.
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -618,6 +746,11 @@ impl Selection {
     /// Returns `Ok(None)` when the SQL condition failed (the error is reported
     /// in the job panel instead of returning an HTTP 500).
     fn ids(&self, app: &App) -> anyhow::Result<Option<Vec<String>>> {
+        // Pictures are not in the catalogue: "all matching" must not mean
+        // every catalogued file.
+        if self.kind == "pictures" {
+            return Ok(Some(Vec::new()));
+        }
         if !ticked(&self.all) && self.grp.is_empty() {
             return Ok(Some(self.id.clone()));
         }

@@ -14,6 +14,33 @@ function setSort(key) {
 }
 function setSearch(text) { el('q').value = text; reload(0); }
 
+// Images, Pictures: show the clicked picture in the preview area.
+function showPicture(tr) {
+  document.querySelectorAll('tr.pick.chosen').forEach(r => r.classList.remove('chosen'));
+  tr.classList.add('chosen');
+  const box = el('preview');
+  box.replaceChildren();
+  const a = document.createElement('a');
+  a.href = tr.dataset.src; a.target = '_blank'; a.title = 'Open full size in a new tab';
+  const img = document.createElement('img');
+  img.src = tr.dataset.src; img.alt = tr.dataset.name;
+  a.appendChild(img);
+  const name = document.createElement('p');
+  name.className = 'file link'; name.textContent = tr.dataset.name;
+  name.title = tr.dataset.path + ' (click to copy the path)';
+  name.onclick = () => copyText(tr.dataset.path);
+  box.append(a, name);
+  if (window.matchMedia('(max-width: 900px)').matches) box.scrollIntoView({ behavior: 'smooth' });
+}
+// Arrow keys step through the pictures.
+document.addEventListener('keydown', e => {
+  if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.target.matches('input, select, textarea')) return;
+  const cur = document.querySelector('tr.pick.chosen');
+  if (!cur) return;
+  const next = e.key === 'ArrowDown' ? cur.nextElementSibling : cur.previousElementSibling;
+  if (next && next.matches('tr.pick')) { e.preventDefault(); showPicture(next); next.scrollIntoView({ block: 'nearest' }); }
+});
+
 // Images: selection. Shift-click ticks the rows in between.
 let lastBox = null;
 function syncMemberRow(box) {

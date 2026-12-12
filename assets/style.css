@@ -63,6 +63,14 @@ tr.group td, tr.total td { font-weight: 600; }
 tr.group td.link { white-space: nowrap; }
 tr.members > td { padding: 0 0 8px 0; }
 tr.members table { width: 100%; }
+.pictures { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 42%); gap: 12px;
+  align-items: start; }
+.preview { position: sticky; top: 8px; border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px; min-height: 120px; }
+.preview img { display: block; max-width: 100%; max-height: 78vh; margin: 0 auto; }
+.preview p { margin: 6px 0 0; overflow-wrap: anywhere; }
+tr.pick.chosen td { background: var(--accent); color: #fff; }
+tr.pick.chosen a { color: #fff; }
 
 .spinner { display: inline-block; width: .9em; height: .9em; vertical-align: -.1em;
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
@@ -89,6 +97,9 @@ textarea { width: 100%; max-width: 560px; }
 
 @media (max-width: 900px) {
   .c3 { display: none; }
+  .pictures { grid-template-columns: minmax(0, 1fr); }
+  .preview { position: static; order: -1; }
+  .preview img { max-height: 60vh; }
   td.file { max-width: 240px; }
 }
 

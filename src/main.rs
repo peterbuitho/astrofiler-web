@@ -5,6 +5,7 @@ mod filter;
 mod jobs;
 mod nightly;
 mod pages;
+mod pictures;
 mod ui;
 
 use anyhow::{Context, Result};
@@ -549,6 +550,72 @@ mod tests {
         // Only the file that was removed from the catalogue is still there.
         let on_disk = astrofiler::ingest::collect_files(&tmp.path().join("astro/repo"), &[]);
         assert_eq!(on_disk.len(), 1, "{on_disk:?}");
+    }
+
+    #[tokio::test]
+    async fn pictures_are_listed_shown_and_never_select_catalogued_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = test_app(tmp.path(), None);
+        let inbox = tmp.path().join("astro/inbox");
+        frame(&inbox, "a.fits", "M 31", "2026-09-01T21:00:00");
+        let form = format!("folder={}&placement=move&on_conflict=skip", inbox.display());
+        post(&app, "/load", &form).await;
+        wait_idle(&app).await;
+        let repo = tmp.path().join("astro/repo");
+        let pic = repo.join("Stacked/M_31/M 31 final.jpg");
+        std::fs::create_dir_all(pic.parent().unwrap()).unwrap();
+        std::fs::write(&pic, b"\xff\xd8jpeg").unwrap();
+        std::fs::write(tmp.path().join("astro/secret.png"), b"png").unwrap();
+
+        let (_, rows) = get(&app, "/images/rows?kind=pictures&q=m31").await;
+        assert!(rows.contains("1 pictures"), "{rows}");
+        assert!(
+            rows.contains("M 31 final.jpg") && rows.contains("id=\"preview\""),
+            "{rows}"
+        );
+        // The FITS frame is not a picture, and the pictures are not in the FITS list.
+        assert!(
+            !rows.contains("a.fits") && !rows.contains("name=\"id\""),
+            "{rows}"
+        );
+        let (_, rows) = get(&app, "/images/rows").await;
+        assert!(
+            rows.contains("1 files") && !rows.contains("final.jpg"),
+            "{rows}"
+        );
+
+        let uri = |p: &std::path::Path| {
+            format!(
+                "/images/picture?path={}",
+                p.to_string_lossy().replace(' ', "%20")
+            )
+        };
+        let res = router(app.clone())
+            .oneshot(HttpRequest::get(uri(&pic)).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/jpeg");
+        assert!(res.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("inline"));
+        // Nothing outside the repository folder, and no FITS files.
+        let outside = tmp.path().join("astro/secret.png");
+        assert_eq!(get(&app, &uri(&outside)).await.0, StatusCode::NOT_FOUND);
+        let fits = db::all_files(&app.conn().unwrap(), false).unwrap()[0]
+            .name
+            .clone();
+        assert_eq!(
+            get(&app, &uri(std::path::Path::new(&fits))).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // "All matching" while pictures are shown deletes no catalogued file.
+        post(&app, "/images/delete", "all=1&kind=pictures&confirm=DELETE").await;
+        wait_idle(&app).await;
+        assert_eq!(db::all_files(&app.conn().unwrap(), false).unwrap().len(), 1);
+        assert!(std::path::Path::new(&fits).exists() && pic.exists());
     }
 
     #[tokio::test]
